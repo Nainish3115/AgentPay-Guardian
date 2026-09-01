@@ -21,4 +21,3 @@ class PolicyRetriever(Protocol):
 class PaymentProvider(Protocol):
     def execute(self, request: TransactionRequest, decision: EvaluationResponse) -> object:
         """Execute only after a verified ALLOW decision."""
-

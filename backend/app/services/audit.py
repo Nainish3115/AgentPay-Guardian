@@ -1,8 +1,9 @@
-import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+
+from app.utils.canonical import stable_hash
 
 
 @dataclass
@@ -30,11 +31,17 @@ class AuditLog:
         payload: dict[str, Any],
     ) -> AuditEvent:
         previous = self._events_by_org.get(organization_id, [])[-1].event_hash if self._events_by_org.get(organization_id) else ""
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
-        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        payload_hash = stable_hash(payload)
         timestamp = datetime.now(UTC)
-        event_material = f"{previous}:{payload_hash}:{event_type}:{entity_type}:{entity_id}:{timestamp.isoformat()}"
-        event_hash = hashlib.sha256(event_material.encode("utf-8")).hexdigest()
+        event_material = {
+            "previous_event_hash": previous,
+            "payload_hash": payload_hash,
+            "event_type": event_type,
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "timestamp": timestamp.isoformat(),
+        }
+        event_hash = stable_hash(event_material)
         event = AuditEvent(
             organization_id=organization_id,
             event_type=event_type,
@@ -51,6 +58,25 @@ class AuditLog:
     def events(self, organization_id: str) -> list[AuditEvent]:
         return list(self._events_by_org.get(organization_id, []))
 
+    def verify_chain(self, organization_id: str) -> bool:
+        previous = ""
+        for event in self._events_by_org.get(organization_id, []):
+            if event.previous_event_hash != previous:
+                return False
+            expected = stable_hash(
+                {
+                    "previous_event_hash": event.previous_event_hash,
+                    "payload_hash": event.payload_hash,
+                    "event_type": event.event_type,
+                    "entity_type": event.entity_type,
+                    "entity_id": event.entity_id,
+                    "timestamp": event.timestamp.isoformat(),
+                }
+            )
+            if event.event_hash != expected:
+                return False
+            previous = event.event_hash
+        return True
+
 
 audit_log = AuditLog()
-

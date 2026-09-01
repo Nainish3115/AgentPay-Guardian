@@ -78,12 +78,36 @@ CREATE TABLE IF NOT EXISTS policy_versions (
   UNIQUE (policy_id, version)
 );
 
-CREATE TABLE IF NOT EXISTS policy_chunks (
-  id UUID PRIMARY KEY,
-  policy_version_id UUID NOT NULL REFERENCES policy_versions(id),
-  chunk_text TEXT NOT NULL,
-  embedding vector(384),
+CREATE TABLE IF NOT EXISTS policy_documents (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  policy_id TEXT NOT NULL,
+  policy_name TEXT NOT NULL,
+  policy_version TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  document_type TEXT NOT NULL,
   metadata JSONB NOT NULL DEFAULT '{}',
+  effective_from TIMESTAMPTZ,
+  effective_until TIMESTAMPTZ,
+  access_scope TEXT NOT NULL DEFAULT 'organization',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS policy_chunks (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL,
+  policy_id TEXT NOT NULL,
+  policy_name TEXT NOT NULL,
+  policy_version TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  section TEXT NOT NULL,
+  chunk_text TEXT NOT NULL,
+  embedding vector(64),
+  sparse_embedding JSONB NOT NULL DEFAULT '{}',
+  metadata JSONB NOT NULL DEFAULT '{}',
+  effective_from TIMESTAMPTZ,
+  effective_until TIMESTAMPTZ,
+  access_scope TEXT NOT NULL DEFAULT 'organization',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -158,5 +182,7 @@ CREATE INDEX IF NOT EXISTS idx_transactions_authorization ON transactions (autho
 CREATE INDEX IF NOT EXISTS idx_transactions_merchant ON transactions (merchant_id);
 CREATE INDEX IF NOT EXISTS idx_decisions_decision_created ON decisions (decision, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs (organization_id, entity_type, entity_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_policy_documents_tenant ON policy_documents (organization_id, policy_id, policy_version);
+CREATE INDEX IF NOT EXISTS idx_policy_chunks_tenant_effective ON policy_chunks (organization_id, policy_id, policy_version, effective_from, effective_until);
 CREATE INDEX IF NOT EXISTS idx_policy_chunks_metadata ON policy_chunks USING gin (metadata);
-
+CREATE INDEX IF NOT EXISTS idx_policy_chunks_embedding ON policy_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 32);

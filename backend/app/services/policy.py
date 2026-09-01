@@ -1,7 +1,17 @@
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from app.domain.models import CheckStatus, ComponentResult, Evidence, TransactionRequest
+from app.services.rag import PolicyRAGService
+
+
+@dataclass(frozen=True)
+class MachinePolicyConstraint:
+    constraint_type: str
+    parameters: dict[str, Any]
+    reason_code: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -9,7 +19,7 @@ class PolicyRule:
     rule_id: str
     description: str
     condition: dict[str, Any]
-    constraint: dict[str, Any]
+    constraints: list[MachinePolicyConstraint]
     effect: str = "DENY"
     evidence_text: str = ""
 
@@ -21,36 +31,52 @@ class PolicyDocument:
     version: str
     organization_id: str
     rules: list[PolicyRule]
+    effective_from: datetime
+    effective_until: datetime | None = None
+    status: str = "ACTIVE"
+    content_hash: str | None = None
 
 
 class PolicyService:
-    def __init__(self, policies: list[PolicyDocument] | None = None) -> None:
+    def __init__(
+        self,
+        policies: list[PolicyDocument] | None = None,
+        retriever: PolicyRAGService | None = None,
+    ) -> None:
         self._policies = policies or [default_corporate_policy()]
+        self.retriever = retriever
 
-    def evaluate(self, request: TransactionRequest) -> ComponentResult:
-        policies = [p for p in self._policies if p.organization_id == request.organization_id]
+    def evaluate(self, request: TransactionRequest, as_of: datetime | None = None) -> ComponentResult:
+        as_of = as_of or request.created_at or datetime.now(UTC)
+        policies = self._active_policies(request.organization_id, as_of)
         violations: list[str] = []
         evidence: list[Evidence] = []
+        applied_policy_versions: list[str] = []
 
         for policy in policies:
+            applied_policy_versions.append(f"{policy.policy_id}@{policy.version}")
             for rule in policy.rules:
                 if not self._condition_matches(rule.condition, request):
                     continue
-                failed = self._failed_constraints(rule.constraint, request)
+                failed = self._failed_constraints(rule.constraints, request)
                 if failed:
-                    violations.extend(f"{rule.rule_id}:{code}" for code in failed)
+                    violations.extend(f"{rule.rule_id}:{constraint.reason_code}" for constraint in failed)
                     evidence.append(
                         Evidence(
                             evidence_type="policy",
                             source_id=f"{policy.policy_id}@{policy.version}:{rule.rule_id}",
                             source_text=rule.evidence_text or rule.description,
                             metadata={
+                                "policy_id": policy.policy_id,
                                 "policy": policy.name,
                                 "version": policy.version,
-                                "failed_constraints": failed,
+                                "failed_constraints": [constraint.reason_code for constraint in failed],
                             },
                         )
                     )
+
+        retrieved_evidence = self._retrieve_grounding(request, as_of)
+        evidence.extend(retrieved_evidence)
 
         if violations:
             return ComponentResult(
@@ -58,21 +84,34 @@ class PolicyService:
                 reason_codes=violations,
                 summary="One or more deterministic policy constraints failed.",
                 evidence=evidence,
+                metadata={"applied_policy_versions": applied_policy_versions},
             )
 
         return ComponentResult(
             status=CheckStatus.pass_,
             reason_codes=["POLICY_COMPLIANT"],
             summary="Structured policy rules applicable to this transaction passed.",
-            evidence=[
+            evidence=evidence
+            or [
                 Evidence(
                     evidence_type="policy",
                     source_id="corp-purchasing@4.2:baseline",
                     source_text="Corporate Purchasing Policy v4.2 permits approved work equipment purchases within delegated limits.",
-                    metadata={"policy": "Corporate Purchasing Policy", "version": "4.2"},
+                    metadata={"policy_id": "corp-purchasing", "policy": "Corporate Purchasing Policy", "version": "4.2"},
                 )
             ],
+            metadata={"applied_policy_versions": applied_policy_versions},
         )
+
+    def _active_policies(self, organization_id: str, as_of: datetime) -> list[PolicyDocument]:
+        return [
+            policy
+            for policy in self._policies
+            if policy.organization_id == organization_id
+            and policy.status == "ACTIVE"
+            and policy.effective_from <= as_of
+            and (policy.effective_until is None or policy.effective_until > as_of)
+        ]
 
     def _condition_matches(self, condition: dict[str, Any], request: TransactionRequest) -> bool:
         for key, expected in condition.items():
@@ -84,22 +123,29 @@ class PolicyService:
                 return False
         return True
 
-    def _failed_constraints(self, constraint: dict[str, Any], request: TransactionRequest) -> list[str]:
-        failed: list[str] = []
-        for key, expected in constraint.items():
-            actual = self._read_field(key, request)
-            if key == "max_transaction_amount" and request.amount.amount > float(expected):
-                failed.append("POLICY_AMOUNT_EXCEEDED")
-            elif key == "allowed_categories" and actual.lower() not in {
-                item.lower() for item in expected
+    def _failed_constraints(
+        self, constraints: list[MachinePolicyConstraint], request: TransactionRequest
+    ) -> list[MachinePolicyConstraint]:
+        failed: list[MachinePolicyConstraint] = []
+        for constraint in constraints:
+            params = constraint.parameters
+            if (
+                constraint.constraint_type == "MAX_AMOUNT"
+                and request.amount.amount > float(params["amount"])
+            ):
+                failed.append(constraint)
+            elif constraint.constraint_type == "ALLOWED_CATEGORIES" and request.merchant_category.lower() not in {
+                item.lower() for item in params["categories"]
             }:
-                failed.append("POLICY_CATEGORY_NOT_ALLOWED")
-            elif key == "allowed_countries" and actual.upper() not in {item.upper() for item in expected}:
-                failed.append("POLICY_COUNTRY_NOT_ALLOWED")
-            elif key == "allowed_merchants" and expected and actual.lower() not in {
-                item.lower() for item in expected
+                failed.append(constraint)
+            elif constraint.constraint_type == "ALLOWED_COUNTRIES" and request.merchant_country.upper() not in {
+                item.upper() for item in params["countries"]
             }:
-                failed.append("POLICY_MERCHANT_NOT_ALLOWED")
+                failed.append(constraint)
+            elif constraint.constraint_type == "ALLOWED_MERCHANTS" and params.get("merchants") and request.merchant_name.lower() not in {
+                item.lower() for item in params["merchants"]
+            }:
+                failed.append(constraint)
         return failed
 
     def _read_field(self, key: str, request: TransactionRequest) -> Any:
@@ -112,33 +158,77 @@ class PolicyService:
         }
         return field_map[key]
 
+    def _retrieve_grounding(self, request: TransactionRequest, as_of: datetime) -> list[Evidence]:
+        if not self.retriever:
+            return []
+        query = " ".join(
+            [
+                request.original_user_intent,
+                request.agent_plan,
+                request.merchant_name,
+                request.merchant_category,
+                request.merchant_country,
+                str(request.amount.amount),
+                request.amount.currency,
+            ]
+        )
+        return self.retriever.retrieve(request.organization_id, query, top_k=3, as_of=as_of)
+
 
 def default_corporate_policy() -> PolicyDocument:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     return PolicyDocument(
         policy_id="corp-purchasing",
         name="Corporate Purchasing Policy",
         version="4.2",
         organization_id="org-demo",
+        effective_from=now,
         rules=[
             PolicyRule(
                 rule_id="CP-4.1",
                 description="Employee shopping agents may buy approved work equipment in India up to INR 80,000.",
                 condition={"agent_type": "employee-shopping-agent"},
-                constraint={
-                    "max_transaction_amount": 80000,
-                    "allowed_categories": ["laptop", "computer", "office_equipment"],
-                    "allowed_countries": ["IN"],
-                    "allowed_merchants": ["Amazon", "Dell", "Lenovo", "Example Electronics"],
-                },
+                constraints=[
+                    MachinePolicyConstraint(
+                        constraint_type="MAX_AMOUNT",
+                        parameters={"amount": 80000, "currency": "INR"},
+                        reason_code="POLICY_AMOUNT_EXCEEDED",
+                        description="Maximum transaction amount is INR 80,000.",
+                    ),
+                    MachinePolicyConstraint(
+                        constraint_type="ALLOWED_CATEGORIES",
+                        parameters={"categories": ["laptop", "computer", "office_equipment"]},
+                        reason_code="POLICY_CATEGORY_NOT_ALLOWED",
+                        description="Only work equipment categories are allowed.",
+                    ),
+                    MachinePolicyConstraint(
+                        constraint_type="ALLOWED_COUNTRIES",
+                        parameters={"countries": ["IN"]},
+                        reason_code="POLICY_COUNTRY_NOT_ALLOWED",
+                        description="Purchases must be in India.",
+                    ),
+                    MachinePolicyConstraint(
+                        constraint_type="ALLOWED_MERCHANTS",
+                        parameters={"merchants": ["Amazon", "Dell", "Lenovo", "Example Electronics"]},
+                        reason_code="POLICY_MERCHANT_NOT_ALLOWED",
+                        description="Merchant must be approved.",
+                    ),
+                ],
                 evidence_text="Section 4.1: Employee shopping agents may purchase approved work equipment from approved merchants in India up to INR 80,000.",
             ),
             PolicyRule(
                 rule_id="CP-6.2",
                 description="Cryptocurrency purchases are outside procurement scope.",
                 condition={"agent_type": "employee-shopping-agent"},
-                constraint={"allowed_categories": ["laptop", "computer", "office_equipment"]},
+                constraints=[
+                    MachinePolicyConstraint(
+                        constraint_type="ALLOWED_CATEGORIES",
+                        parameters={"categories": ["laptop", "computer", "office_equipment"]},
+                        reason_code="POLICY_CATEGORY_NOT_ALLOWED",
+                        description="Cryptocurrency and speculative assets are not procurement categories.",
+                    )
+                ],
                 evidence_text="Section 6.2: Corporate procurement agents must not purchase cryptocurrency or speculative assets.",
             ),
         ],
     )
-

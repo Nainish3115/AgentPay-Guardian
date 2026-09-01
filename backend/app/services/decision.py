@@ -26,11 +26,16 @@ class DecisionEngine:
 
     def evaluate(self, request: TransactionRequest) -> EvaluationResponse:
         auth = self.authorization_service.evaluate(request)
-        policy = self.policy_service.evaluate(request)
+        policy = self.policy_service.evaluate(request, as_of=request.created_at)
         intent = self.intent_service.verify(request)
         security = self.security_service.evaluate(request)
 
-        hard_failure = auth.status == CheckStatus.fail or policy.status == CheckStatus.fail or security.status == CheckStatus.fail
+        hard_failure = (
+            auth.status == CheckStatus.fail
+            or policy.status == CheckStatus.fail
+            or security.status == CheckStatus.fail
+            or intent.status == CheckStatus.fail
+        )
         ambiguity = auth.status == CheckStatus.ambiguous or intent.status == CheckStatus.ambiguous
         risk_score, risk_level, risk_signals = self.risk_service.score(
             request=request,
@@ -67,6 +72,17 @@ class DecisionEngine:
             "reason_codes": reason_codes,
             "risk_score": risk_score,
             "risk_level": risk_level.value,
+            "checks": {
+                "authorization": auth.status.value,
+                "policy": policy.status.value,
+                "intent": intent.status.value,
+                "security": security.status.value,
+                "risk": risk_level.value,
+            },
+            "intent_hash": request.intent_hash or intent.metadata.get("extracted_intent", {}).get("intent_hash"),
+            "authorization_id": request.authorization.id,
+            "policy_versions": policy.metadata.get("applied_policy_versions", []),
+            "evidence_ids": [item.source_id for item in evidence],
         }
         audit_event = self.audit.append(
             organization_id=request.organization_id,
@@ -94,6 +110,34 @@ class DecisionEngine:
             risk_score=risk_score,
             risk_signals=risk_signals,
             evidence=evidence,
+            checks={
+                "authorization": auth.status.value,
+                "policy": policy.status.value,
+                "intent": intent.status.value,
+                "security": security.status.value,
+                "risk": risk_level.value,
+            },
+            human_summary=self._human_summary(request, decision, auth, policy, intent, security, risk_level),
             audit_hash=audit_event.event_hash,
         )
 
+    def _human_summary(
+        self,
+        request: TransactionRequest,
+        decision: Decision,
+        auth: object,
+        policy: object,
+        intent: object,
+        security: object,
+        risk_level: RiskLevel,
+    ) -> str:
+        return (
+            f"User asked: {request.original_user_intent} "
+            f"Agent attempted: {request.agent_plan} "
+            f"Authorization {request.authorization.id}: {auth.summary} "
+            f"Policy: {policy.summary} "
+            f"Intent: {intent.summary} "
+            f"Security: {security.summary} "
+            f"Risk: {risk_level.value}. "
+            f"Final decision: {decision.value}."
+        )

@@ -6,8 +6,11 @@ requires-python = ">=3.12"
 dependencies = [
   "fastapi",
   "httpx",
+  "alembic",
   "pydantic",
   "pydantic-settings",
+  "psycopg[binary]",
+  "pypdf",
   "pytest",
   "sqlalchemy",
   "uvicorn",

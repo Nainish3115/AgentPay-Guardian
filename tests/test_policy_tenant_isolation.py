@@ -1,5 +1,7 @@
 from app.demo import base_request
-from app.services.policy import PolicyDocument, PolicyRule, PolicyService
+from datetime import UTC, datetime
+
+from app.services.policy import MachinePolicyConstraint, PolicyDocument, PolicyRule, PolicyService
 
 
 def test_policy_service_filters_by_organization() -> None:
@@ -9,12 +11,20 @@ def test_policy_service_filters_by_organization() -> None:
         name="Other Tenant Lockdown",
         version="1",
         organization_id="other-org",
+        effective_from=datetime(2026, 1, 1, tzinfo=UTC),
         rules=[
             PolicyRule(
                 rule_id="OTHER-1",
                 description="Would deny everything if cross-tenant filtering failed.",
                 condition={"agent_type": "employee-shopping-agent"},
-                constraint={"max_transaction_amount": 1},
+                constraints=[
+                    MachinePolicyConstraint(
+                        constraint_type="MAX_AMOUNT",
+                        parameters={"amount": 1, "currency": "INR"},
+                        reason_code="POLICY_AMOUNT_EXCEEDED",
+                        description="Tiny limit for another tenant.",
+                    )
+                ],
             )
         ],
     )
@@ -22,4 +32,3 @@ def test_policy_service_filters_by_organization() -> None:
     response = PolicyService([unrelated_policy]).evaluate(request)
     assert response.status == "PASS"
     assert "POLICY_COMPLIANT" in response.reason_codes
-

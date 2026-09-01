@@ -10,7 +10,8 @@ The intent layer compares:
 - Policy
 - Transaction context
 
-The first implementation extracts a structured `Intent` with amount, currency, categories, required attributes, forbidden attributes, purpose, object, and confidence. It then applies deterministic comparison rules and marks unclear semantic drift as `AMBIGUOUS` for human approval.
+The current implementation extracts a structured `Intent` with purpose, object, category, amount, currency, merchant/geography constraints, time/frequency placeholders, required attributes, forbidden attributes, quantity, quality requirements, approval requirements, expiration, confidence, and canonical `intent_hash`.
+
+It then applies deterministic comparison rules, structured attribute comparison, and local hashed-embedding similarity. Explicit integrity or amount/currency violations produce `MISMATCH`; unclear semantic drift is `AMBIGUOUS` for human approval.
 
 Future work will add local LLM structured extraction, embedding-based similarity, and a ground-truth benchmark. Those outputs will remain advisory and schema-validated.
-

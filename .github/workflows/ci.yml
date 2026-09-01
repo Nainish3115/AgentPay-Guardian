@@ -12,7 +12,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install fastapi httpx pydantic pydantic-settings pytest sqlalchemy uvicorn scikit-learn
+      - run: pip install fastapi httpx alembic pydantic pydantic-settings "psycopg[binary]" pypdf pytest sqlalchemy uvicorn scikit-learn
       - run: python -m pytest
 
   frontend:

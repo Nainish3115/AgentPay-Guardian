@@ -31,6 +31,34 @@ class SourceTrustLevel(StrEnum):
     untrusted = "UNTRUSTED"
 
 
+class ContextSourceType(StrEnum):
+    user_instruction = "USER_INSTRUCTION"
+    organization_policy = "ORGANIZATION_POLICY"
+    authorized_agent_config = "AUTHORIZED_AGENT_CONFIG"
+    trusted_tool = "TRUSTED_TOOL"
+    payment_provider = "PAYMENT_PROVIDER"
+    known_merchant = "KNOWN_MERCHANT"
+    external_document = "EXTERNAL_DOCUMENT"
+    webpage = "WEBPAGE"
+    untrusted_web_content = "UNTRUSTED_WEB_CONTENT"
+    a2a_message = "A2A_MESSAGE"
+    mcp_tool_output = "MCP_TOOL_OUTPUT"
+
+
+class IntentVerificationStatus(StrEnum):
+    match = "MATCH"
+    mismatch = "MISMATCH"
+    ambiguous = "AMBIGUOUS"
+
+
+class ApprovalStatus(StrEnum):
+    pending = "PENDING"
+    approved = "APPROVED"
+    denied = "DENIED"
+    expired = "EXPIRED"
+    cancelled = "CANCELLED"
+
+
 class Money(BaseModel):
     amount: float = Field(ge=0)
     currency: str = Field(min_length=3, max_length=3)
@@ -79,16 +107,50 @@ class Authorization(BaseModel):
 class Intent(BaseModel):
     purpose: str
     object: str | None = None
-    maximum_amount: float | None = Field(default=None, ge=0)
+    category: str | None = None
+    max_amount: float | None = Field(default=None, ge=0)
     currency: str | None = None
     allowed_categories: list[str] = Field(default_factory=list)
     allowed_merchants: list[str] = Field(default_factory=list)
     allowed_countries: list[str] = Field(default_factory=list)
+    merchant_restrictions: list[str] = Field(default_factory=list)
+    time_constraints: dict[str, Any] = Field(default_factory=dict)
+    frequency: dict[str, Any] = Field(default_factory=dict)
     required_attributes: list[str] = Field(default_factory=list)
     forbidden_attributes: list[str] = Field(default_factory=list)
+    quantity: int | None = Field(default=None, ge=1)
+    quality_requirements: list[str] = Field(default_factory=list)
+    approval_requirements: dict[str, Any] = Field(default_factory=dict)
     expires_at: datetime | None = None
     original_text: str
     confidence: float = Field(default=0.8, ge=0, le=1)
+    intent_hash: str | None = None
+
+    @property
+    def maximum_amount(self) -> float | None:
+        return self.max_amount
+
+
+class ToolCallSummary(BaseModel):
+    tool_name: str
+    tool_call_id: str | None = None
+    input_hash: str | None = None
+    output_hash: str | None = None
+    trust_level: SourceTrustLevel = SourceTrustLevel.constrained
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class AgentPlan(BaseModel):
+    goal: str
+    selected_item: str
+    reason_summary: str
+    merchant: str
+    price: Money
+    tool_calls: list[ToolCallSummary] = Field(default_factory=list)
+    external_sources: list[str] = Field(default_factory=list)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    session_id: str
+    intent_hash: str
 
 
 class TransactionItem(BaseModel):
@@ -101,9 +163,12 @@ class TransactionItem(BaseModel):
 
 
 class ExternalContext(BaseModel):
-    source_type: str
+    source_type: ContextSourceType | str
     trust_level: SourceTrustLevel
     content: str
+    origin: str | None = None
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    content_hash: str | None = None
     url: str | None = None
 
 
@@ -123,6 +188,8 @@ class TransactionRequest(BaseModel):
     external_reference: str | None = None
     original_user_intent: str
     agent_plan: str
+    agent_plan_detail: AgentPlan | None = None
+    intent_hash: str | None = None
     items: list[TransactionItem]
     contexts: list[ExternalContext] = Field(default_factory=list)
     transaction_history: list[dict[str, Any]] = Field(default_factory=list)
@@ -143,6 +210,13 @@ class ComponentResult(BaseModel):
     summary: str
     evidence: list[Evidence] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class IntentVerificationResult(ComponentResult):
+    verification_status: IntentVerificationStatus
+    violations: list[str] = Field(default_factory=list)
+    matched_constraints: list[str] = Field(default_factory=list)
+    ambiguous_constraints: list[str] = Field(default_factory=list)
 
 
 class RiskSignal(BaseModel):
@@ -168,6 +242,22 @@ class EvaluationResponse(BaseModel):
     risk_score: float = Field(ge=0, le=1)
     risk_signals: list[RiskSignal]
     evidence: list[Evidence]
+    checks: dict[str, str] = Field(default_factory=dict)
+    human_summary: str | None = None
+    decision_version: str = "decision-engine-v0.2"
     audit_hash: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
+
+class ApprovalRequest(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    transaction_request_id: str
+    organization_id: str
+    status: ApprovalStatus = ApprovalStatus.pending
+    required_reason: str
+    frozen_transaction_hash: str
+    evidence: list[Evidence] = Field(default_factory=list)
+    requested_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
+    reviewer_decision: str | None = None

@@ -28,6 +28,7 @@ def downgrade() -> None:
         "transactions",
         "merchants",
         "policy_chunks",
+        "policy_documents",
         "policy_versions",
         "policies",
         "authorizations",
@@ -36,4 +37,3 @@ def downgrade() -> None:
         "organizations",
     ]:
         op.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
-

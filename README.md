@@ -12,12 +12,15 @@ Guardian sits between an autonomous agent and payment execution infrastructure. 
 
 ## Current Status
 
-This repository currently contains Phase 0 and Phase 1 foundation work:
+This repository currently contains Phase 0 through Phase 3 core-pipeline work:
 
 - Primary-source research notes under `docs/research/`
 - Architecture/security/RAG/decision/risk/intent/database docs under `docs/`
 - A modular FastAPI backend under `backend/app/`
 - Deterministic authorization, policy, security, replay, intent, risk, decision, audit, and mock-payment services
+- Intent hashing, agent plan summaries, approval lifecycle, and guarded mock payment authorize/capture/refund flow
+- PostgreSQL/pgvector policy retrieval path with a local in-memory fallback for zero-dependency tests
+- Synthetic data generation and benchmark scripts
 - Demo scenarios for allow, amount denial, intent mismatch, prompt injection, replay, and behavioral anomaly
 - Pytest coverage for the core decision path
 - A Next.js/Tailwind dashboard scaffold under `frontend/`
@@ -28,6 +31,7 @@ This repository currently contains Phase 0 and Phase 1 foundation work:
 ```powershell
 python -m pytest
 python scripts/run_demo.py
+python scripts/run_benchmark.py
 uvicorn app.main:app --app-dir backend --reload
 ```
 
@@ -65,4 +69,3 @@ Each response includes reason codes, component results, evidence, risk signals, 
 ## Design Boundary
 
 This is a prototype. It is designed for defense-in-depth evaluation and demo purposes. It is not production ready, regulatory compliant, a payment gateway, a payment aggregator, or a fraud-system replacement.
-

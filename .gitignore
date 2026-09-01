@@ -10,3 +10,4 @@ node_modules/
 dist/
 coverage/
 evaluation/results/*.json
+datasets/generated/
