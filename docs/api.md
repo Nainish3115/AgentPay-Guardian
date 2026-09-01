@@ -28,3 +28,10 @@ Evaluates and executes through the mock payment provider only if the decision is
 
 Runs built-in demo scenarios and returns decision summaries.
 
+## `POST /v1/policies/ingest`
+
+Ingests Markdown policy text into tenant-scoped policy chunks.
+
+## `POST /v1/policies/retrieve`
+
+Retrieves tenant-filtered policy evidence for a query. Evidence includes stored source text, section, policy id, policy version, and relevance score.
