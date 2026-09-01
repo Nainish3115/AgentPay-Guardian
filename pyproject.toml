@@ -1,0 +1,24 @@
+[project]
+name = "agentpay-guardian"
+version = "0.1.0"
+description = "Security and policy decision layer for autonomous financial agents"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi",
+  "httpx",
+  "pydantic",
+  "pydantic-settings",
+  "pytest",
+  "sqlalchemy",
+  "uvicorn",
+  "scikit-learn",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
