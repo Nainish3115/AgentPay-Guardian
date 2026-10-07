@@ -1,8 +1,8 @@
-from app.services.audit import AuditLog
+from app.services.audit import AuditLog, InMemoryAuditStore
 
 
 def test_audit_log_hash_chains_per_organization() -> None:
-    audit = AuditLog()
+    audit = AuditLog(InMemoryAuditStore())
     first = audit.append("org-a", "DECISION_CREATED", "transaction", "tx-1", {"decision": "ALLOW"})
     second = audit.append("org-a", "DECISION_CREATED", "transaction", "tx-2", {"decision": "DENY"})
     other_org = audit.append("org-b", "DECISION_CREATED", "transaction", "tx-3", {"decision": "ALLOW"})

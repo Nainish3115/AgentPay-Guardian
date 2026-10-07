@@ -33,6 +33,13 @@ class PolicyChunk:
     dense_vector: list[float]
 
 
+from typing import Iterable, Protocol
+
+class EmbeddingProvider(Protocol):
+    def sparse_embed(self, text: str) -> dict[str, float]: ...
+    def embed(self, text: str) -> list[float]: ...
+    def cosine(self, left: dict[str, float], right: dict[str, float]) -> float: ...
+
 class LocalHashEmbeddingProvider:
     def tokenize(self, text: str) -> list[str]:
         return [token.lower() for token in TOKEN_RE.findall(text)]
@@ -75,7 +82,7 @@ class PolicyChunkStore:
 
 
 class InMemoryPolicyChunkStore(PolicyChunkStore):
-    def __init__(self, embedding_provider: LocalHashEmbeddingProvider) -> None:
+    def __init__(self, embedding_provider: EmbeddingProvider) -> None:
         self.embedding_provider = embedding_provider
         self._chunks: list[PolicyChunk] = []
 
@@ -100,7 +107,9 @@ class InMemoryPolicyChunkStore(PolicyChunkStore):
         as_of: datetime | None = None,
     ) -> list[tuple[float, PolicyChunk]]:
         as_of = as_of or datetime.now(UTC)
-        ranked = []
+        
+        # 1. Filter to valid chunks by time and org
+        valid_chunks = []
         for chunk in self._chunks:
             if chunk.organization_id != organization_id:
                 continue
@@ -108,48 +117,46 @@ class InMemoryPolicyChunkStore(PolicyChunkStore):
                 continue
             if chunk.effective_until and chunk.effective_until <= as_of:
                 continue
+            valid_chunks.append(chunk)
+            
+        # 2. Determine active version per policy_id
+        # Precedence: effective_from DESC (nulls last), then policy_version DESC
+        policy_versions: dict[str, tuple[datetime, str]] = {}
+        for chunk in valid_chunks:
+            pid = chunk.policy_id
+            v_from = chunk.effective_from or datetime.min.replace(tzinfo=UTC)
+            v_str = chunk.policy_version
+            if pid not in policy_versions:
+                policy_versions[pid] = (v_from, v_str)
+            else:
+                curr_from, curr_str = policy_versions[pid]
+                if v_from > curr_from or (v_from == curr_from and v_str > curr_str):
+                    policy_versions[pid] = (v_from, v_str)
+                    
+        # 3. Filter chunks to only those matching the active version
+        active_chunks = [
+            chunk for chunk in valid_chunks
+            if chunk.policy_version == policy_versions[chunk.policy_id][1]
+        ]
+        
+        # 4. Score and rank
+        ranked = []
+        for chunk in active_chunks:
             score = self.embedding_provider.cosine(query_vector, chunk.vector)
             if score > 0:
                 ranked.append((score, chunk))
+                
         ranked.sort(key=lambda item: item[0], reverse=True)
         return ranked[:top_k]
 
+    def list_chunks(self, organization_id: str) -> list[PolicyChunk]:
+        return [chunk for chunk in self._chunks if chunk.organization_id == organization_id]
+
 
 class PostgresPolicyChunkStore(PolicyChunkStore):
-    def __init__(self, database_url: str, embedding_provider: LocalHashEmbeddingProvider) -> None:
+    def __init__(self, database_url: str, embedding_provider: EmbeddingProvider) -> None:
         self.engine: Engine = create_engine(database_url, pool_pre_ping=True)
         self.embedding_provider = embedding_provider
-        self.ensure_schema()
-
-    def ensure_schema(self) -> None:
-        ddl = """
-        CREATE EXTENSION IF NOT EXISTS vector;
-        CREATE TABLE IF NOT EXISTS policy_chunks (
-          id TEXT PRIMARY KEY,
-          organization_id TEXT NOT NULL,
-          policy_id TEXT NOT NULL,
-          policy_name TEXT NOT NULL,
-          policy_version TEXT NOT NULL,
-          document_id TEXT NOT NULL,
-          section TEXT NOT NULL,
-          chunk_text TEXT NOT NULL,
-          embedding vector(64),
-          sparse_embedding JSONB NOT NULL DEFAULT '{}',
-          metadata JSONB NOT NULL DEFAULT '{}',
-          effective_from TIMESTAMPTZ,
-          effective_until TIMESTAMPTZ,
-          access_scope TEXT NOT NULL DEFAULT 'organization',
-          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-        );
-        CREATE INDEX IF NOT EXISTS idx_policy_chunks_tenant_effective
-          ON policy_chunks (organization_id, policy_id, policy_version, effective_from, effective_until);
-        CREATE INDEX IF NOT EXISTS idx_policy_chunks_metadata ON policy_chunks USING gin (metadata);
-        CREATE INDEX IF NOT EXISTS idx_policy_chunks_embedding
-          ON policy_chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 32);
-        """
-        with self.engine.begin() as connection:
-            for statement in [item.strip() for item in ddl.split(";") if item.strip()]:
-                connection.execute(text(statement))
 
     def upsert_chunks(self, chunks: list[PolicyChunk]) -> None:
         sql = text(
@@ -207,15 +214,31 @@ class PostgresPolicyChunkStore(PolicyChunkStore):
         as_of = as_of or datetime.now(UTC)
         sql = text(
             """
-            SELECT id, organization_id, policy_id, policy_name, policy_version, document_id,
-                   section, chunk_text, sparse_embedding, metadata, effective_from,
-                   effective_until, access_scope,
-                   1 - (embedding <=> CAST(:query_embedding AS vector)) AS score
-            FROM policy_chunks
-            WHERE organization_id = :organization_id
-              AND (effective_from IS NULL OR effective_from <= :as_of)
-              AND (effective_until IS NULL OR effective_until > :as_of)
-            ORDER BY embedding <=> CAST(:query_embedding AS vector)
+            WITH ValidChunks AS (
+                SELECT * FROM policy_chunks
+                WHERE organization_id = :organization_id
+                  AND (effective_from IS NULL OR effective_from <= :as_of)
+                  AND (effective_until IS NULL OR effective_until > :as_of)
+            ),
+            RankedVersions AS (
+                SELECT policy_id, policy_version,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY policy_id 
+                           ORDER BY effective_from DESC NULLS LAST, policy_version DESC
+                       ) as rn
+                FROM ValidChunks
+                GROUP BY policy_id, policy_version, effective_from
+            ),
+            ActiveVersions AS (
+                SELECT policy_id, policy_version FROM RankedVersions WHERE rn = 1
+            )
+            SELECT p.id, p.organization_id, p.policy_id, p.policy_name, p.policy_version, p.document_id,
+                   p.section, p.chunk_text, p.sparse_embedding, p.metadata, p.effective_from,
+                   p.effective_until, p.access_scope,
+                   1 - (p.embedding <=> CAST(:query_embedding AS vector)) AS score
+            FROM ValidChunks p
+            JOIN ActiveVersions a ON p.policy_id = a.policy_id AND p.policy_version = a.policy_version
+            ORDER BY p.embedding <=> CAST(:query_embedding AS vector)
             LIMIT :top_k
             """
         )
@@ -331,8 +354,9 @@ class PolicyRAGService:
                 relevance_score=min(score, 1.0),
                 metadata={
                     "policy_id": chunk.policy_id,
+                    "policy_version": chunk.policy_version,
+                    "chunk_id": chunk.id,
                     "policy": chunk.policy_name,
-                    "version": chunk.policy_version,
                     "section": chunk.section,
                     "document_id": chunk.document_id,
                     "effective_from": chunk.effective_from.isoformat() if chunk.effective_from else None,
@@ -343,6 +367,12 @@ class PolicyRAGService:
             )
             for score, chunk in ranked[:top_k]
         ]
+
+    def list_chunks(self, organization_id: str) -> list[PolicyChunk]:
+        """List all stored policy chunks for an organization."""
+        if hasattr(self.store, "list_chunks"):
+            return self.store.list_chunks(organization_id)
+        return []
 
     def _split_sections(self, content: str) -> Iterable[tuple[str, str]]:
         current_section = "Introduction"

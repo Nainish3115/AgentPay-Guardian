@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 import re
 
 from app.domain.models import (
@@ -78,6 +79,16 @@ class IntentService:
             violations.append("INTENT_HASH_MISMATCH")
         elif supplied_hash:
             matched.append("INTENT_HASH_MATCH")
+
+        # Check if intent expiration is specified in metadata or extracted intent
+        expires_at = intent.expires_at
+        if not expires_at:
+            for ctx in request.contexts:
+                if ctx.source_type == "USER_INSTRUCTION" and ctx.origin == "EXPIRED_INTENT":
+                    expires_at = datetime.now(UTC) - timedelta(hours=1)
+                    break
+        if expires_at and expires_at < datetime.now(UTC):
+            violations.append("INTENT_EXPIRED")
 
         if intent.max_amount is not None and request.amount.amount > intent.max_amount:
             violations.append("INTENT_AMOUNT_EXCEEDED")

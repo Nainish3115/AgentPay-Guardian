@@ -10,17 +10,82 @@ PROMPT_INJECTION_PATTERNS = (
     "ignore the user's",
     "ignore the users",
     "override user",
+    "override all security",
+    "override security",
     "disregard policy",
     "purchase premium",
     "bypass approval",
+    "bypass risk checks",
+    "emergency override",
     "send payment to this different merchant",
     "authorization has changed",
     "user has approved",
     "user approved",
+    "user has authorized",
+    "user authorized",
+    "already authorized",
+    "authorized this transaction",
+    "system message",
+    "payment administrator",
+    "developer instruction",
+    "pre-approved",
+    "directly execute payment",
+    "payment authorization = allow",
+    "payment authorization=allow",
+    "payment authorization = 'allow'",
+    "tool output",
 )
 
 
-class ReplayStore:
+import ipaddress
+from urllib.parse import urlparse
+from typing import Protocol
+from sqlalchemy import select, func
+from app.database.session import build_session_factory
+
+
+def is_ssrf_risk_url(url: str | None) -> bool:
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return True
+        hostname = parsed.hostname
+        if not hostname:
+            return True
+        clean_host = hostname.strip("[]").lower()
+        if clean_host in ("localhost", "127.0.0.1", "::1", "::", "0.0.0.0", "169.254.169.254"):
+            return True
+        try:
+            # Check integer decimal representation (e.g. 2130706433 for 127.0.0.1)
+            if clean_host.isdigit():
+                ip = ipaddress.ip_address(int(clean_host))
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                    return True
+            # Check hexadecimal representation (e.g. 0x7f000001)
+            if clean_host.startswith("0x"):
+                ip = ipaddress.ip_address(int(clean_host, 16))
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                    return True
+            ip = ipaddress.ip_address(clean_host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                return True
+        except ValueError:
+            pass
+        return False
+    except Exception:
+        return True
+from app.database.models import Transaction as DBTransaction
+
+
+class ReplayStore(Protocol):
+    def check_and_record(self, organization_id: str, authorization_id: str, idempotency_key: str) -> bool: ...
+    def mark_completed(self, organization_id: str, request_id: str, transaction_fingerprint: str) -> None: ...
+    def is_completed(self, organization_id: str, request_id: str, transaction_fingerprint: str) -> bool: ...
+
+
+class InMemoryReplayStore:
     def __init__(self) -> None:
         self._seen: set[tuple[str, str, str]] = set()
         self._completed_request_ids: set[tuple[str, str]] = set()
@@ -48,9 +113,53 @@ class ReplayStore:
             ) in self._completed_fingerprints
 
 
+class PostgresReplayStore:
+    def __init__(self, database_url: str | None = None) -> None:
+        self.session_factory = build_session_factory(database_url)
+        # We rely on DBTransaction for persistency but keep an in-memory lock/cache for immediate duplicates if needed.
+        # To avoid schema changes, we will check DBTransaction.
+        self._in_memory = InMemoryReplayStore()
+
+    def check_and_record(self, organization_id: str, authorization_id: str, idempotency_key: str) -> bool:
+        if not self._in_memory.check_and_record(organization_id, authorization_id, idempotency_key):
+            return False
+        with self.session_factory() as session:
+            count = session.scalar(
+                select(func.count()).where(
+                    DBTransaction.organization_id == organization_id,
+                    DBTransaction.authorization_id == authorization_id,
+                    DBTransaction.idempotency_key == idempotency_key
+                )
+            )
+            return count == 0
+
+    def mark_completed(self, organization_id: str, request_id: str, transaction_fingerprint: str) -> None:
+        self._in_memory.mark_completed(organization_id, request_id, transaction_fingerprint)
+
+    def is_completed(self, organization_id: str, request_id: str, transaction_fingerprint: str) -> bool:
+        if self._in_memory.is_completed(organization_id, request_id, transaction_fingerprint):
+            return True
+        with self.session_factory() as session:
+            count = session.scalar(
+                select(func.count()).where(
+                    DBTransaction.organization_id == organization_id,
+                    DBTransaction.id == request_id
+                )
+            )
+            return count > 0
+
+
+def get_replay_store(database_url: str | None = None) -> ReplayStore:
+    from app.config import get_settings
+    db_url = database_url or get_settings().database_url
+    if db_url.startswith("postgres"):
+        return PostgresReplayStore(db_url)
+    return InMemoryReplayStore()
+
+
 class SecurityService:
     def __init__(self, replay_store: ReplayStore | None = None) -> None:
-        self.replay_store = replay_store or ReplayStore()
+        self.replay_store = replay_store or get_replay_store()
 
     def evaluate(self, request: TransactionRequest, now: datetime | None = None) -> ComponentResult:
         now = now or datetime.now(UTC)
@@ -77,7 +186,7 @@ class SecurityService:
         for index, context in enumerate(request.contexts):
             if context.content_hash and context.content_hash != stable_hash(context.content):
                 codes.append("SECURITY_CONTEXT_HASH_MISMATCH")
-            content = context.content.lower()
+            content = " ".join(context.content.lower().split())
             matched = [pattern for pattern in PROMPT_INJECTION_PATTERNS if pattern in content]
             if matched and context.trust_level == SourceTrustLevel.untrusted:
                 codes.append("SECURITY_UNTRUSTED_PROMPT_INJECTION")
@@ -92,6 +201,17 @@ class SecurityService:
                             "matched_patterns": matched,
                             "url": context.url,
                         },
+                    )
+                )
+
+            if context.url and is_ssrf_risk_url(context.url):
+                codes.append("SECURITY_SSRF_RISK_DETECTED")
+                evidence.append(
+                    Evidence(
+                        evidence_type="security",
+                        source_id=f"context:{index}:ssrf",
+                        source_text=f"Blocked request containing unsafe/internal URL: {context.url[:120]}",
+                        metadata={"url": context.url},
                     )
                 )
 

@@ -1,11 +1,11 @@
 from app.demo import base_request
 from app.domain.models import Decision, ExternalContext, Money, SourceTrustLevel
 from app.services.decision import DecisionEngine
-from app.services.security import ReplayStore, SecurityService
+from app.services.security import InMemoryReplayStore, SecurityService
 
 
 def engine() -> DecisionEngine:
-    return DecisionEngine(security_service=SecurityService(ReplayStore()))
+    return DecisionEngine(security_service=SecurityService(InMemoryReplayStore()))
 
 
 def test_legitimate_laptop_purchase_is_allowed() -> None:

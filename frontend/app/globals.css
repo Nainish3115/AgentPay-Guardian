@@ -1,14 +1,291 @@
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-html,
-body {
-  min-height: 100%;
+/* ============================================================
+   CSS CUSTOM PROPERTIES — GUARDIAN DESIGN SYSTEM
+   ============================================================ */
+:root {
+  --bg-base: #050810;
+  --bg-surface: #0a0f1e;
+  --bg-elevated: #0f1629;
+  --bg-card: #131d35;
+  --border-subtle: #1e2d4a;
+  --border-dim: #253554;
+  --text-primary: #e8edf5;
+  --text-secondary: #8fa3bf;
+  --text-muted: #4a6180;
+  --green: #00d68f;
+  --red: #ff4757;
+  --amber: #ffa726;
+  --blue: #00b4ff;
+  --purple: #7c3aed;
+}
+
+/* ============================================================
+   BASE RESET & TYPOGRAPHY
+   ============================================================ */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 body {
-  color: #17212b;
-  background: #f7f8fa;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-montserrat), system-ui, sans-serif;
+  font-weight: 400;
+  line-height: 1.6;
+  min-height: 100vh;
+  overflow-x: hidden;
 }
 
+/* ============================================================
+   SCROLLBAR
+   ============================================================ */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-surface);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-dim);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-bright, #2d4470);
+}
+
+/* ============================================================
+   SELECTION
+   ============================================================ */
+::selection {
+  background: rgba(0, 180, 255, 0.25);
+  color: var(--text-primary);
+}
+
+/* ============================================================
+   TYPOGRAPHY UTILITIES
+   ============================================================ */
+.text-gradient-blue {
+  background: linear-gradient(135deg, #00b4ff, #7c3aed);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.text-gradient-green {
+  background: linear-gradient(135deg, #00d68f, #00b4ff);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+/* ============================================================
+   GLASS CARD
+   ============================================================ */
+.glass-card {
+  background: rgba(15, 22, 41, 0.7);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+
+.glass-card-hover {
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.glass-card-hover:hover {
+  border-color: var(--border-dim);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* ============================================================
+   GUARDIAN GLOW EFFECTS
+   ============================================================ */
+.glow-green {
+  box-shadow: 0 0 20px rgba(0, 214, 143, 0.12), 0 0 1px rgba(0, 214, 143, 0.3);
+}
+.glow-red {
+  box-shadow: 0 0 20px rgba(255, 71, 87, 0.12), 0 0 1px rgba(255, 71, 87, 0.3);
+}
+.glow-amber {
+  box-shadow: 0 0 20px rgba(255, 167, 38, 0.12), 0 0 1px rgba(255, 167, 38, 0.3);
+}
+.glow-blue {
+  box-shadow: 0 0 20px rgba(0, 180, 255, 0.12), 0 0 1px rgba(0, 180, 255, 0.3);
+}
+
+/* ============================================================
+   STATUS BADGES
+   ============================================================ */
+.badge-allow {
+  color: #00d68f;
+  background: rgba(0, 214, 143, 0.1);
+  border: 1px solid rgba(0, 214, 143, 0.25);
+}
+.badge-deny {
+  color: #ff4757;
+  background: rgba(255, 71, 87, 0.1);
+  border: 1px solid rgba(255, 71, 87, 0.25);
+}
+.badge-human {
+  color: #ffa726;
+  background: rgba(255, 167, 38, 0.1);
+  border: 1px solid rgba(255, 167, 38, 0.25);
+}
+.badge-pending {
+  color: #ffa726;
+  background: rgba(255, 167, 38, 0.1);
+  border: 1px solid rgba(255, 167, 38, 0.25);
+}
+.badge-info {
+  color: #00b4ff;
+  background: rgba(0, 180, 255, 0.1);
+  border: 1px solid rgba(0, 180, 255, 0.25);
+}
+
+/* ============================================================
+   RISK INDICATORS
+   ============================================================ */
+.risk-low { color: #00d68f; }
+.risk-medium { color: #ffa726; }
+.risk-high { color: #ff6b35; }
+.risk-critical { color: #ff4757; }
+
+/* ============================================================
+   ANIMATED COUNTER
+   ============================================================ */
+@keyframes counterUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.counter-animate {
+  animation: counterUp 0.6s ease-out forwards;
+}
+
+/* ============================================================
+   PIPELINE CONNECTORS
+   ============================================================ */
+.pipeline-pass { border-color: rgba(0, 214, 143, 0.5); }
+.pipeline-fail { border-color: rgba(255, 71, 87, 0.5); }
+.pipeline-warn { border-color: rgba(255, 167, 38, 0.5); }
+
+/* ============================================================
+   SIDEBAR NAVIGATION
+   ============================================================ */
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.nav-item:hover {
+  background: rgba(30, 45, 74, 0.6);
+  color: var(--text-primary);
+}
+
+.nav-item.active {
+  background: rgba(0, 180, 255, 0.1);
+  color: #00b4ff;
+  border: 1px solid rgba(0, 180, 255, 0.2);
+}
+
+/* ============================================================
+   REDUCED MOTION
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ============================================================
+   LOADING SKELETON
+   ============================================================ */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-card) 50%, var(--bg-elevated) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite;
+  border-radius: 4px;
+}
+
+/* ============================================================
+   FOCUS STATES
+   ============================================================ */
+:focus-visible {
+  outline: 2px solid rgba(0, 180, 255, 0.5);
+  outline-offset: 2px;
+}
+
+/* ============================================================
+   FORM INPUTS
+   ============================================================ */
+.guardian-input {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-primary);
+  padding: 8px 12px;
+  font-size: 13px;
+  transition: border-color 0.15s ease;
+  width: 100%;
+}
+
+.guardian-input::placeholder {
+  color: var(--text-muted);
+}
+
+.guardian-input:focus {
+  outline: none;
+  border-color: rgba(0, 180, 255, 0.4);
+}
+
+/* ============================================================
+   AUDIT CHAIN LINK
+   ============================================================ */
+.audit-hash {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+/* ============================================================
+   PAGE TRANSITIONS
+   ============================================================ */
+.page-enter {
+  animation: fadeIn 0.25s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

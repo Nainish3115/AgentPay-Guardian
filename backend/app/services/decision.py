@@ -17,12 +17,14 @@ class DecisionEngine:
         risk_service: RiskService | None = None,
         audit: AuditLog | None = None,
     ) -> None:
+        from app.services.policy import get_policy_service
+        from app.services.audit import get_audit_log
         self.authorization_service = authorization_service or AuthorizationService()
-        self.policy_service = policy_service or PolicyService()
+        self.policy_service = policy_service or get_policy_service()
         self.intent_service = intent_service or IntentService()
         self.security_service = security_service or SecurityService()
         self.risk_service = risk_service or RiskService()
-        self.audit = audit or audit_log
+        self.audit = audit or get_audit_log()
 
     def evaluate(self, request: TransactionRequest) -> EvaluationResponse:
         auth = self.authorization_service.evaluate(request)
@@ -91,6 +93,28 @@ class DecisionEngine:
             entity_id=request.request_id,
             payload=provisional,
         )
+
+        from app.utils.logger import get_logger, log_event
+        import logging
+        decision_logger = get_logger("agentpay.decision")
+        
+        # Log security events for structured observability
+        security_codes = [code for code in reason_codes if code.startswith("SECURITY_") or "VIOLATION" in code]
+        if security_codes:
+            log_event(decision_logger, logging.WARNING, "Security Event Detected",
+                      organization_id=request.organization_id,
+                      transaction_id=request.request_id,
+                      agent_id=request.agent.id,
+                      user_id=request.user.id,
+                      decision=decision.value,
+                      security_codes=security_codes)
+        
+        if decision == Decision.allow:
+            log_event(decision_logger, logging.INFO, "Transaction Allowed",
+                      organization_id=request.organization_id,
+                      transaction_id=request.request_id,
+                      agent_id=request.agent.id,
+                      policy_versions=provisional["policy_versions"])
 
         confidence = 0.94 if decision == Decision.allow else 0.82
         if ambiguity:

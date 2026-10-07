@@ -1,7 +1,7 @@
 from app.demo import base_request
 from datetime import UTC, datetime
 
-from app.services.policy import MachinePolicyConstraint, PolicyDocument, PolicyRule, PolicyService
+from app.services.policy import InMemoryPolicyStore, MachinePolicyConstraint, PolicyDocument, PolicyRule, PolicyService
 
 
 def test_policy_service_filters_by_organization() -> None:
@@ -29,6 +29,6 @@ def test_policy_service_filters_by_organization() -> None:
         ],
     )
 
-    response = PolicyService([unrelated_policy]).evaluate(request)
+    response = PolicyService(store=InMemoryPolicyStore([unrelated_policy])).evaluate(request)
     assert response.status == "PASS"
     assert "POLICY_COMPLIANT" in response.reason_codes

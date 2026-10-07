@@ -1,7 +1,11 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
+import json
 
+from sqlalchemy import select
+from app.database.session import build_session_factory
+from app.database.models import Policy as DBPolicy, PolicyVersion as DBPolicyVersion
 from app.domain.models import CheckStatus, ComponentResult, Evidence, TransactionRequest
 from app.services.rag import PolicyRAGService
 
@@ -37,18 +41,97 @@ class PolicyDocument:
     content_hash: str | None = None
 
 
+class PolicyStore(Protocol):
+    def get_active_policies(self, organization_id: str, as_of: datetime) -> list[PolicyDocument]: ...
+
+
+class InMemoryPolicyStore:
+    def __init__(self, policies: list[PolicyDocument] | None = None) -> None:
+        self._policies = policies or [default_corporate_policy()]
+
+    def get_active_policies(self, organization_id: str, as_of: datetime) -> list[PolicyDocument]:
+        return [
+            policy
+            for policy in self._policies
+            if policy.organization_id == organization_id
+            and policy.status == "ACTIVE"
+            and policy.effective_from <= as_of
+            and (policy.effective_until is None or policy.effective_until > as_of)
+        ]
+
+
+class PostgresPolicyStore:
+    def __init__(self, database_url: str | None = None) -> None:
+        self.session_factory = build_session_factory(database_url)
+
+    def get_active_policies(self, organization_id: str, as_of: datetime) -> list[PolicyDocument]:
+        with self.session_factory() as session:
+            results = session.execute(
+                select(DBPolicy, DBPolicyVersion)
+                .join(DBPolicyVersion, DBPolicy.id == DBPolicyVersion.policy_id)
+                .where(
+                    DBPolicy.organization_id == organization_id,
+                    DBPolicy.status == "ACTIVE",
+                    DBPolicy.effective_from <= as_of,
+                )
+            ).all()
+
+            policies = []
+            for db_pol, db_ver in results:
+                if db_pol.effective_until and db_pol.effective_until <= as_of:
+                    continue
+                rules = []
+                for rule_data in db_ver.structured_rules:
+                    constraints = [
+                        MachinePolicyConstraint(
+                            constraint_type=c["constraint_type"],
+                            parameters=c["parameters"],
+                            reason_code=c["reason_code"],
+                            description=c["description"],
+                        )
+                        for c in rule_data.get("constraints", [])
+                    ]
+                    rules.append(
+                        PolicyRule(
+                            rule_id=rule_data["rule_id"],
+                            description=rule_data["description"],
+                            condition=rule_data["condition"],
+                            constraints=constraints,
+                            effect=rule_data.get("effect", "DENY"),
+                            evidence_text=rule_data.get("evidence_text", ""),
+                        )
+                    )
+                policies.append(
+                    PolicyDocument(
+                        policy_id=db_pol.id,
+                        name=db_pol.name,
+                        version=db_ver.version,
+                        organization_id=db_pol.organization_id,
+                        rules=rules,
+                        effective_from=db_pol.effective_from.replace(tzinfo=UTC) if db_pol.effective_from.tzinfo is None else db_pol.effective_from,
+                        effective_until=db_pol.effective_until.replace(tzinfo=UTC) if db_pol.effective_until and db_pol.effective_until.tzinfo is None else db_pol.effective_until,
+                        status=db_pol.status,
+                        content_hash=db_ver.content_hash,
+                    )
+                )
+            # fallback to in-memory defaults if empty so demo works seamlessly
+            if not policies and organization_id == "org-demo":
+                return [default_corporate_policy()]
+            return policies
+
+
 class PolicyService:
     def __init__(
         self,
-        policies: list[PolicyDocument] | None = None,
+        store: PolicyStore,
         retriever: PolicyRAGService | None = None,
     ) -> None:
-        self._policies = policies or [default_corporate_policy()]
+        self.store = store
         self.retriever = retriever
 
     def evaluate(self, request: TransactionRequest, as_of: datetime | None = None) -> ComponentResult:
         as_of = as_of or request.created_at or datetime.now(UTC)
-        policies = self._active_policies(request.organization_id, as_of)
+        policies = self.store.get_active_policies(request.organization_id, as_of)
         violations: list[str] = []
         evidence: list[Evidence] = []
         applied_policy_versions: list[str] = []
@@ -102,16 +185,6 @@ class PolicyService:
             ],
             metadata={"applied_policy_versions": applied_policy_versions},
         )
-
-    def _active_policies(self, organization_id: str, as_of: datetime) -> list[PolicyDocument]:
-        return [
-            policy
-            for policy in self._policies
-            if policy.organization_id == organization_id
-            and policy.status == "ACTIVE"
-            and policy.effective_from <= as_of
-            and (policy.effective_until is None or policy.effective_until > as_of)
-        ]
 
     def _condition_matches(self, condition: dict[str, Any], request: TransactionRequest) -> bool:
         for key, expected in condition.items():
@@ -232,3 +305,13 @@ def default_corporate_policy() -> PolicyDocument:
             ),
         ],
     )
+
+
+def get_policy_service(database_url: str | None = None, retriever: PolicyRAGService | None = None) -> PolicyService:
+    from app.config import get_settings
+    db_url = database_url or get_settings().database_url
+    if db_url.startswith("postgres"):
+        store = PostgresPolicyStore(db_url)
+    else:
+        store = InMemoryPolicyStore()
+    return PolicyService(store=store, retriever=retriever)
