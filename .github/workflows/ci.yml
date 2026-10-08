@@ -12,8 +12,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install fastapi httpx alembic pydantic pydantic-settings "psycopg[binary]" pypdf pytest sqlalchemy uvicorn scikit-learn
-      - run: python -m pytest
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run test suite
+        env:
+          PYTHONPATH: backend
+        run: python -m pytest
 
   frontend:
     runs-on: ubuntu-latest

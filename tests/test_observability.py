@@ -41,26 +41,31 @@ def test_error_handling_format() -> None:
 def test_rate_limiter() -> None:
     from app.demo import base_request
     org_id = "org-rate-limit"
+    orig_requests = evaluate_rate_limiter.requests
+    orig_window = evaluate_rate_limiter.window
     evaluate_rate_limiter.requests = 2
     evaluate_rate_limiter.window = 10
-    
-    token = create_access_token({"sub": "admin", "org": org_id, "role": "ADMIN"})
-    headers = {"Authorization": f"Bearer {token}"}
-    
-    req_obj = base_request()
-    payload = req_obj.model_dump(mode="json")
-    
-    # Reset store
-    evaluate_rate_limiter._store[org_id] = []
-    
-    res1 = client.post("/api/v1/evaluate", headers=headers, json=payload)
-    assert res1.status_code == 200
-    
-    payload["request_id"] = "r2"
-    res2 = client.post("/api/v1/evaluate", headers=headers, json=payload)
-    assert res2.status_code == 200
-    
-    payload["request_id"] = "r3"
-    res3 = client.post("/api/v1/evaluate", headers=headers, json=payload)
-    assert res3.status_code == 429
-    assert res3.json()["error"]["message"] == "Too Many Requests"
+    try:
+        token = create_access_token({"sub": "admin", "org": org_id, "role": "ADMIN"})
+        headers = {"Authorization": f"Bearer {token}"}
+        
+        req_obj = base_request()
+        payload = req_obj.model_dump(mode="json")
+        
+        # Reset store
+        evaluate_rate_limiter._store[org_id] = []
+        
+        res1 = client.post("/api/v1/evaluate", headers=headers, json=payload)
+        assert res1.status_code == 200
+        
+        payload["request_id"] = "r2"
+        res2 = client.post("/api/v1/evaluate", headers=headers, json=payload)
+        assert res2.status_code == 200
+        
+        payload["request_id"] = "r3"
+        res3 = client.post("/api/v1/evaluate", headers=headers, json=payload)
+        assert res3.status_code == 429
+        assert res3.json()["error"]["message"] == "Too Many Requests"
+    finally:
+        evaluate_rate_limiter.requests = orig_requests
+        evaluate_rate_limiter.window = orig_window

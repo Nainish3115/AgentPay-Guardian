@@ -1,0 +1,13 @@
+fastapi
+httpx
+alembic
+pydantic
+pydantic-settings
+psycopg[binary]
+pgvector
+pypdf
+PyJWT
+pytest
+sqlalchemy
+uvicorn
+scikit-learn
